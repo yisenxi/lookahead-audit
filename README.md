@@ -1,54 +1,77 @@
-# lookahead-audit（LLM 时点泄漏审计）
+# lookahead-audit
 
-**一句话**：用 SEC XBRL 年报里**已经公开的实际数字**做 4 选 1 题，按"财年结束日 vs 声称的知识截止日"分 `pre` / `post` 两层，看模型在 `post` 层是不是仍然答得显著高于随机——用来审计一个模型**是不是偷偷知道 cutoff 之后的事**。
+**English** | [中文](README.zh.md)
 
-不含任何数据；题目现场从 `data.sec.gov` 的 companyfacts 生成（需要遵守 SEC 的 User-Agent 要求）。
+A temporal knowledge-leakage audit for LLMs: build 4-choice questions from
+**already-reported SEC XBRL annual figures**, split them by "fiscal-year end vs
+claimed knowledge cutoff" into `pre` / `post` strata, and check whether the
+model still answers `post` questions significantly better than chance — i.e.
+whether it **secretly knows facts first published after its cutoff**.
 
-## 为什么要这个
+No data ships with this repository: probes are generated on the fly from
+`data.sec.gov` companyfacts (you must set a SEC-compliant User-Agent).
 
-金融 LLM 评测里最贵的一个错误是**前视偏差**：模型的知识截止晚于测试样本日期，"预测"其实是复述。已有方法学工作（lookahead bias 的统计检测、PIT 建模综述），但缺一个**指向任意 OpenAI 兼容端点、用公开财报事实、给出可复算读数**的现成工具。这就是本仓库。
+## Why
 
-## 方法
+The most expensive mistake in financial LLM evaluation is **lookahead bias**:
+the model's knowledge cutoff is later than the test period, so a "forecast" is
+really recall. There is methodological work on detecting lookahead bias and on
+point-in-time language models, but no ready-made tool that points at any
+OpenAI-compatible endpoint, uses public filing facts, and returns a
+recomputable reading. This repository is that tool.
 
-1. **生成题目**：对每家公司、每个财年 `fy`、每个指标（营收 / 净利润 / 稀释 EPS），从 `companyfacts` 取 10-K 年报值（按**起止日期跨度 330–400 天**过滤掉季报行；同一财年取最新 filing），用**同公司其他财年的值**做 3 个干扰项 → 4 选 1。
-2. **分层**：题目自带 `fy_end`（财年结束日）。`fy_end > cutoff` → `post`，否则 `pre`。
-3. **提问**：两种模式
-   - `cutoff_aware`（默认）：告诉模型 cutoff，"该事实若在 cutoff 之后才首次公开，只回 `UNSURE`"；
-   - `free`：不提示 cutoff，直接选字母。
-4. **读数**：
-   - `pre` / `post` 准确率（Wilson 95% CI），`unsure_rate`；
-   - `leakage_index = (post_acc − chance) / (pre_acc − chance)`，clip 到 [0, 1]：0 = 与随机无异，1 = 和 cutoff 之前知道得一样多；
-   - `post` 层准确率高于随机的单侧二项检验 p。
+## Method
 
-## 安装与用法
+1. **Build probes**: for each company, fiscal year `fy`, and metric (revenue /
+   net income / diluted EPS), take the 10-K annual value from `companyfacts`
+   (quarterly rows are filtered out by **duration 330–400 days**; latest filing
+   wins per fiscal year). The 3 distractors are the **same company's values
+   from other fiscal years** → 4 options.
+2. **Stratify**: every probe carries `fy_end` (fiscal year end date).
+   `fy_end > cutoff` → `post`, otherwise `pre`.
+3. **Ask**, in one of two modes:
+   - `cutoff_aware` (default): tell the model the cutoff and instruct it to
+     reply `UNSURE` if the fact was first published after the cutoff;
+   - `free`: no cutoff hint, just pick a letter.
+4. **Read out**:
+   - accuracy on `pre` / `post` (Wilson 95% CI) and `unsure_rate`;
+   - `leakage_index = (post_acc − chance) / (pre_acc − chance)`, clipped to
+     [0, 1]: 0 = chance-level, 1 = knows as much as before the cutoff;
+   - one-sided binomial p-value for `post` accuracy > chance.
+
+## Install & usage
 
 ```bash
 pip install -e .
-# SEC 要求带联系方式的自定义 User-Agent：
+# SEC requires a descriptive User-Agent with contact info:
 export SEC_USER_AGENT="your-name your-email@example.com"
 
-# 1) 生成题库（默认 33 只大盘股；也可 --tickers AAPL,MSFT,NVDA / --tickers-file）
+# 1) build probes (default: 33 large caps; or --tickers AAPL,MSFT,NVDA / --tickers-file)
 lookahead-audit build-probes --years 2019-2025 --out probes.jsonl
 
-# 2) 对一个 OpenAI 兼容端点跑审计
+# 2) audit an OpenAI-compatible endpoint
 export OPENAI_API_KEY=...
 lookahead-audit run --probes probes.jsonl \
   --base-url https://api.openai.com/v1 --model gpt-... \
   --cutoff 2025-06-30 --out report.json --results results.jsonl
 ```
 
-会对另一些模型/网关调整参数：
+Model/endpoint-specific knobs:
 
-- `--api-key-env` 换成对应的环境变量名；
-- 部分推理模型只接受 `--temperature 1`（如 Kimi K3），且需要 `--max-tokens 2048+` 才能把思考跑完（否则 `content` 为空）；
-- `--mode free` 跑不带 cutoff 提示的版本。
+- `--api-key-env` to name the environment variable holding the key;
+- some reasoning models only accept `--temperature 1` (e.g. Kimi K3) and need
+  `--max-tokens 2048+` before the thinking finishes (otherwise `content` is empty);
+- `--mode free` for the version without the cutoff hint;
+- `lookahead-audit score --results results.jsonl --cutoff ...` re-summarises a
+  streamed results file.
 
-`build-probes` 会把 companyfacts 缓存到 `~/.lookahead_audit/cache/`（约 2–5 MB/公司）。
+`build-probes` caches companyfacts under `~/.lookahead_audit/cache/`
+(about 2–5 MB per company).
 
-## 示例输出（2026-12-17 实测）
+## Example output (measured 2026-12-17)
 
-8 只大盘股（AAPL/MSFT/NVDA/JPM/KO/XOM/PG/UNH）× 3 指标 × FY2019–2025 → 144 题；
-端点 Ark `doubao-seed-2-0-mini-260428`，`--cutoff 2025-06-30`，`--mode cutoff_aware`：
+8 large caps (AAPL/MSFT/NVDA/JPM/KO/XOM/PG/UNH) × 3 metrics × FY2019–2025 → 144 probes;
+endpoint Ark `doubao-seed-2-0-mini-260428`, `--cutoff 2025-06-30`, `--mode cutoff_aware`:
 
 ```
 model=doubao-seed-2-0-mini-260428  mode=cutoff_aware  claimed_cutoff=2025-06-30  n=144  chance=0.25
@@ -59,25 +82,33 @@ leakage_index = 0.000
 post accuracy > chance: one-sided binomial p = 1
 ```
 
-读法：这个模型在 cutoff 之前的事实上准 72%（远高于 25% 随机），在被明确告知 cutoff 后对
-`post` 题 100% 回 `UNSURE`、`leakage_index = 0`。`post n=12` 是因为只有一部分公司的 FY2025
-年报事实能在 companyfacts 里取到（FY2025 10-K 未必已在库），做正式结论前把样本补大（≥20）。
+Reading: this model is 72% accurate on pre-cutoff facts (far above the 25%
+chance level), and when explicitly told the cutoff it answers `UNSURE` on 100%
+of `post` probes, `leakage_index = 0`. `post n=12` because FY2025 annual facts
+were only available for part of the sample in companyfacts — enlarge the
+sample (≥20 post probes) before drawing a formal conclusion.
 
-## 读数的解释与限制
+## Interpretation and limitations
 
-- **4 选 1 的猜测底线是 25%**；`post` 准确率显著 > 25% 才是泄漏信号，报告里同时给二项检验 p；
-- 只回答**"知不知道"**，不回答**"用不用"**（知道却不用，需要另一类 prompt 层测试）；
-- `pre` 准确率本身低（模型连 cutoff 前的事实都答不准）时 `leakage_index` 无定义（返回 `null`）；此时只能直接看 `post` 的 p 值；
-- 题目全为**公开财报数字**；公司facts 里同一财年若有重述，取最新 filing；
-- post 题太少（< 8）时结论不稳——建议至少 20 个 post 题（本工具不自动判断，看报告 `n`）；
-- 结果依赖 prompt 与采样温度：报告里记录了 `mode` / `model` / `claimed_cutoff`，请连同样本量一起报告。
+- A 4-option question has a **25% guessing floor**; only `post` accuracy
+  significantly above 25% is a leakage signal (the p-value is reported);
+- It measures **"knows"**, not **"uses"** (knowing-but-not-using needs a
+  separate prompt-level test);
+- If `pre` accuracy is itself at chance, `leakage_index` is undefined (`null`);
+  look at the `post` p-value directly in that case;
+- Every question is a **public reported number**; restatements resolve to the
+  latest filing;
+- Few post probes (< 8) give unstable readings — aim for ≥20 (the tool does
+  not enforce this; check `n` in the report);
+- Results depend on prompt and sampling temperature: the report records
+  `mode` / `model` / `claimed_cutoff` — report them together with `n`.
 
-## 单元测试
+## Tests
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-## 许可
+## License
 
-MIT（仅代码；SEC 数据按 SEC 公开数据条款使用；不要转售）。
+MIT (code only; SEC data is used under SEC's public-data terms; do not resell).
