@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lookahead-audit"
+version = "0.1.0"
+description = "Temporal knowledge-leakage audit for LLMs using SEC XBRL financial facts"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+dependencies = ["requests>=2.28"]
+
+[project.scripts]
+lookahead-audit = "lookahead_audit.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["lookahead_audit*"]
+
+[tool.setuptools.package-data]
+lookahead_audit = ["default_tickers.txt"]
